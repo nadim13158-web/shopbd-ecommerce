@@ -229,6 +229,7 @@ async function api(path, options = {}, _retried = false) {
   if (!res.ok) {
     const err = new Error(data.error || 'Something went wrong.');
     err.status = res.status;
+    err.gatewayDown = Boolean(data.gatewayDown);
     // A 429 (rate limited) or a 5xx says nothing about the session. Only a
     // real 401 means the token is dead - everything else must never log the
     // customer out mid-checkout.
@@ -804,7 +805,10 @@ async function placeOrder(e) {
       });
     } catch (err) {
       closeModal('checkoutModal');
-      showSuccess('Order saved', `Order <b>#${order.id}</b> is saved, but the payment page could not open right now.<br>Try again in a moment from this same checkout.`, order.id, false);
+      const why = err.gatewayDown
+        ? 'The bKash/Nagad/bank payment gateway is not responding right now.'
+        : 'The payment page could not open right now.';
+      showSuccess('Order saved', `Order <b>#${order.id}</b> is saved - no money was taken.<br>${why} Open <b>My orders</b> and tap <b>Pay now</b> to finish it in a minute.`, order.id, false);
       btn.disabled = false;
       updatePayUI();
       return;
@@ -1231,8 +1235,8 @@ async function showMyOrders() {
           <span>${new Date(o.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
           <b>${fmt(o.total)}</b>
         </div>
-        ${o.payment_status !== 'paid' && o.status !== 'cancelled' && o.payment_method === 'online'
-? `<button class="btn btn-sm btn-primary" data-pay-again="${o.id}">Pay again</button>` : ''}
+        ${o.payment_status !== 'paid' && o.status !== 'cancelled' && o.payment_method !== 'cod'
+? `<button class="btn btn-sm btn-primary" data-pay-again="${o.id}">Pay now</button>` : ''}
       </div>`).join('');
     box.querySelectorAll('[data-pay-again]').forEach((b) => {
       b.onclick = () => retryPayment(Number(b.dataset.payAgain));
@@ -1249,17 +1253,89 @@ async function showMyOrders() {
 }
 
 async function retryPayment(orderId) {
+  // Same rule as the first checkout: never navigate this page to the
+  // gateway. Stay here, show our branded pay page and settle by polling.
+  const list = await api('/orders/mine').catch(() => null);
+  const order = list && list.orders.find((o) => o.id === orderId);
+  const channel = (order && order.pay_channel) || 'online';
+  const method = PAY_BRAND[channel] ? channel : 'bkash';
   try {
     toast('Opening payment page...');
-    const res = await api('/payments/init', { method: 'POST', body: JSON.stringify({ orderId, channel: 'online' }) });
+    const res = await api('/payments/init', { method: 'POST', body: JSON.stringify({ orderId, channel: method === 'online' ? null : method, phone: order ? order.phone : undefined }) });
+    if (!res.url) throw new Error('Payment gateway did not respond. Try again in a minute.');
     if (res.returnToken) store.set('shopbd_rt_' + orderId, res.returnToken);
-    window.location.href = res.url;
+    closeModal('ordersModal');
+    openPayPage(order || { id: orderId, total: 0 }, PAY_BRAND[method] ? method : 'bkash', res.url, res.returnToken);
   } catch (err) {
-    toast(err.message);
+    toast(err.gatewayDown ? 'The payment gateway is not responding right now. Try again in a minute.' : err.message);
   }
 }
 
 // ------------------------------------------------------------------
+// full product editor used from the admin -> products table. Built as a
+// prompt-style panel so the admin can fix a name, price or description
+// without deleting and recreating the product.
+function openProductEditor(product) {
+  if (!product) return;
+  const old = document.getElementById('prodEditModal');
+  if (old) old.remove();
+  const wrap = document.createElement('div');
+  wrap.className = 'modal show';
+  wrap.id = 'prodEditModal';
+  wrap.innerHTML = `
+    <div class="modal-card prod-edit-card" role="dialog" aria-modal="true" aria-labelledby="peTitle">
+      <button class="modal-close" data-close-self aria-label="Close">
+        <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <h3 id="peTitle">Edit product</h3>
+      <form id="prodEditForm" class="admin-form">
+        <label>Product name<input type="text" id="peName" required value="${escapeHtml(product.name)}"></label>
+        <div class="two">
+          <label>Category<input type="text" id="peCat" required value="${escapeHtml(product.category)}"></label>
+          <label>Price (৳)<input type="number" id="pePrice" min="1" required value="${Number(product.price)}"></label>
+        </div>
+        <div class="two">
+          <label>Old price (optional)<input type="number" id="peOld" min="1" value="${product.old_price ? Number(product.old_price) : ''}"></label>
+          <label>Stock<input type="number" id="peStock" min="0" required value="${Number(product.stock)}"></label>
+        </div>
+        <label>Description<textarea id="peDesc" rows="3">${escapeHtml(product.description || '')}</textarea></label>
+        <div class="pe-row">
+          <label class="pe-check"><input type="checkbox" id="peActive" ${product.active ? 'checked' : ''}> Visible on the storefront</label>
+          <label class="pe-check"><input type="checkbox" id="peFlash" ${product.is_flash ? 'checked' : ''}> Flash sale</label>
+        </div>
+        <div class="pe-row">
+          <button class="btn btn-primary" type="submit">Save changes</button>
+          <button class="btn btn-ghost" type="button" data-close-self>Cancel</button>
+        </div>
+      </form>
+    </div>`;
+  document.body.appendChild(wrap);
+  wrap.querySelectorAll('[data-close-self]').forEach((b) => (b.onclick = () => wrap.remove()));
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
+  wrap.querySelector('#prodEditForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/admin/products/' + product.id, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: wrap.querySelector('#peName').value.trim(),
+          category: wrap.querySelector('#peCat').value.trim(),
+          price: Number(wrap.querySelector('#pePrice').value),
+          oldPrice: wrap.querySelector('#peOld').value ? Number(wrap.querySelector('#peOld').value) : null,
+          stock: Number(wrap.querySelector('#peStock').value),
+          description: wrap.querySelector('#peDesc').value,
+          active: wrap.querySelector('#peActive').checked,
+          isFlash: wrap.querySelector('#peFlash').checked,
+        }),
+      });
+      wrap.remove();
+      toast('Product saved');
+      loadProducts(); loadCategories();
+      renderAdmin();
+    } catch (err) { toast(err.message); }
+  });
+}
+
 // admin panel
 // ------------------------------------------------------------------
 async function openAdmin() {
@@ -1383,7 +1459,7 @@ async function renderAdmin() {
 
       // stock & price management for what is already in the catalogue
       try {
-        const { products } = await api('/products?limit=100');
+        const { products } = await api('/admin/products');
         box.insertAdjacentHTML('beforeend', `
           <h4 class="admin-sub">Existing products (${products.length})</h4>
           <div class="table-scroll">
@@ -1395,8 +1471,17 @@ async function renderAdmin() {
                 <td><b>${escapeHtml(p.name)}</b><br><small class="muted">${escapeHtml(p.category)}</small></td>
                 <td>${fmt(p.price)}</td>
                 <td><input class="stock-input" type="number" min="0" value="${p.stock}" data-stock-for="${p.id}" aria-label="Stock for ${escapeHtml(p.name)}"></td>
-                <td>${p.stock === 0 ? '<span class="status-pill cancelled">Out of stock</span>' : p.stock < 5 ? '<span class="status-pill pending">Low</span>' : '<span class="status-pill delivered">In stock</span>'}</td>
-                <td><button class="btn btn-sm btn-outline danger" data-del-product="${p.id}">Delete</button></td>
+                <td>
+                  ${p.stock === 0 ? '<span class="status-pill cancelled">Out of stock</span>' : p.stock < 5 ? '<span class="status-pill pending">Low</span>' : '<span class="status-pill delivered">In stock</span>'}
+                  <div class="prod-status" role="group" aria-label="Visibility of ${escapeHtml(p.name)}">
+                    <button type="button" class="ps-btn ${p.active ? 'on' : ''}" data-set-active="1" data-for="${p.id}">Published</button>
+                    <button type="button" class="ps-btn ${!p.active ? 'on off' : ''}" data-set-active="0" data-for="${p.id}">Hidden</button>
+                  </div>
+                </td>
+                <td class="admin-actions">
+                  <button class="btn btn-sm btn-outline" data-edit-product="${p.id}">Edit</button>
+                  <button class="btn btn-sm btn-outline danger" data-del-product="${p.id}">Delete</button>
+                </td>
               </tr>`).join('')}
             </tbody>
           </table>
@@ -1412,6 +1497,24 @@ async function renderAdmin() {
               loadProducts();
             } catch (err) { toast(err.message); }
           };
+        });
+
+        box.querySelectorAll('[data-set-active]').forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api('/admin/products/' + btn.dataset.for, {
+                method: 'PUT',
+                body: JSON.stringify({ active: btn.dataset.setActive === '1' }),
+              });
+              toast(btn.dataset.setActive === '1' ? 'Product is live on the storefront' : 'Product hidden from the storefront');
+              loadProducts(); loadCategories();
+              renderAdmin();
+            } catch (err) { toast(err.message); }
+          };
+        });
+
+        box.querySelectorAll('[data-edit-product]').forEach((btn) => {
+          btn.onclick = () => openProductEditor(products.find((x) => String(x.id) === btn.dataset.editProduct));
         });
 
         box.querySelectorAll('[data-del-product]').forEach((btn) => {

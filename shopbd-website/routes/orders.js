@@ -89,8 +89,8 @@ router.post('/', requireAuth, ah(async (req, res) => {
   // insert order + decrement stock atomically
   const statements = [
     {
-      sql: `INSERT INTO orders (user_id, customer_name, phone, address, customer_email, items_json, subtotal, delivery_charge, discount, total, payment_method, trxid, coupon)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO orders (user_id, customer_name, phone, address, customer_email, items_json, subtotal, delivery_charge, discount, total, payment_method, pay_channel, trxid, coupon)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         req.user.id,
         customerName.trim(),
@@ -103,6 +103,8 @@ router.post('/', requireAuth, ah(async (req, res) => {
         discount,
         total,
         paymentMethod,
+        // remember which branded counter the customer picked (bkash/nagad/...)
+        paymentMethod !== 'cod' && paymentMethod !== 'online' ? paymentMethod : null,
         manualMethod && trxid ? trxid.trim().toUpperCase() : null,
         couponCode,
       ],

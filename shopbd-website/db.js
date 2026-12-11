@@ -198,6 +198,8 @@ async function doInit() {
   // upgrade databases created by the older version of the app
   await ensureColumn('users', 'email_verified', 'INTEGER NOT NULL DEFAULT 0');
   await ensureColumn('products', 'image', 'TEXT');
+  // admin can take a product off the storefront without deleting it
+  await ensureColumn('products', 'active', 'INTEGER NOT NULL DEFAULT 1');
   await ensureColumn('orders', 'pay_channel', 'TEXT');
   await ensureColumn('orders', 'payment_status', "TEXT NOT NULL DEFAULT 'unpaid'");
   await ensureColumn('orders', 'gateway_tran_id', 'TEXT');

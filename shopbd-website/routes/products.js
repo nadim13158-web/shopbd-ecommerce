@@ -30,6 +30,8 @@ router.get('/', ah(async (req, res) => {
   if (flash === '1') {
     where.push('is_flash = 1');
   }
+  // hidden products never appear on the storefront
+  where.push('active = 1');
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const orderSql = SORTS[sort] || SORTS.popular;
@@ -49,7 +51,7 @@ router.get('/', ah(async (req, res) => {
 
 // GET /api/products/categories
 router.get('/categories', ah(async (req, res) => {
-  const categories = await q('SELECT category, COUNT(*) AS count FROM products GROUP BY category');
+  const categories = await q('SELECT category, COUNT(*) AS count FROM products WHERE active = 1 GROUP BY category');
   res.json({ categories });
 }));
 

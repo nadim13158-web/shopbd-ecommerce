@@ -158,7 +158,7 @@ router.post('/init', optionalAuth, ah(async (req, res) => {
     res.json({ url, tranId, method: channel || 'online', returnToken: returnToken(order.id, tranId) });
   } catch (err) {
     await run("UPDATE payments SET status = 'failed' WHERE tran_id = ?", [tranId]);
-    res.status(502).json({ error: err.message });
+    res.status(502).json({ error: err.message, gatewayDown: Boolean(err.gatewayDown) });
   }
 }));
 

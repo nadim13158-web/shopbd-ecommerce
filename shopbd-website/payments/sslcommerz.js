@@ -23,6 +23,30 @@ const SANDBOX = String(process.env.SSLCOMMERZ_SANDBOX || 'true') !== 'false';
 const STORE_ID = process.env.SSLCOMMERZ_STORE_ID || (SANDBOX ? 'testbox' : '');
 const STORE_PASS = process.env.SSLCOMMERZ_STORE_PASSWORD || (SANDBOX ? 'qwerty' : '');
 
+// The gateway occasionally hangs for tens of seconds. Vercel kills the
+// function at ~10s, so we give each gateway call its own deadline and retry
+// once - the customer sees "Opening bKash page" for a few seconds at most
+// instead of a 502 after the platform timeout.
+function fetchWithDeadline(url, options = {}, timeoutMs = 7000) {
+  return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+}
+
+async function fetchGateway(url, options, attempts = 2, timeoutMs = 4500) {
+  let lastErr;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await fetchWithDeadline(url, options, timeoutMs);
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  const e = new Error('The payment gateway is not responding. Please try again in a minute.');
+  e.gatewayDown = true;
+  e.cause = lastErr;
+  throw e;
+}
+
 const API_BASE = SANDBOX
   ? 'https://sandbox.sslcommerz.com'
   : 'https://securepay.sslcommerz.com';
@@ -82,7 +106,7 @@ async function createSession(order, req) {
     body.append('multi_card_name', CHANNEL_FILTER[order.channel]);
   }
 
-  const res = await fetch(`${API_BASE}/gwprocess/v4/api.php`, {
+  const res = await fetchGateway(`${API_BASE}/gwprocess/v4/api.php`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
@@ -112,7 +136,7 @@ async function validatePayment(valId) {
     store_passwd: STORE_PASS,
     format: 'json',
   });
-  const res = await fetch(`${API_BASE}/validator/api/validationserverAPI.php?${qs}`);
+  const res = await fetchGateway(`${API_BASE}/validator/api/validationserverAPI.php?${qs}`, {}, 2);
   const data = await res.json().catch(() => ({}));
   return data;
 }

@@ -68,6 +68,12 @@ router.patch('/orders/:id/payment', ah(async (req, res) => {
 }));
 
 // POST /api/admin/products
+// GET /api/admin/products - every product including the hidden ones
+router.get('/products', ah(async (req, res) => {
+  const products = await q('SELECT * FROM products ORDER BY id DESC');
+  res.json({ products });
+}));
+
 router.post('/products', ah(async (req, res) => {
   const { name, category, price, oldPrice, stock, description, emoji, color, image } = req.body || {};
   if (!name || !category || !(Number(price) > 0)) {
@@ -84,20 +90,22 @@ router.post('/products', ah(async (req, res) => {
 
 // PUT /api/admin/products/:id
 router.put('/products/:id', ah(async (req, res) => {
-  const { name, category, price, oldPrice, stock, description, isFlash } = req.body || {};
+  const { name, category, price, oldPrice, stock, description, isFlash, active } = req.body || {};
   const product = await q1('SELECT * FROM products WHERE id = ?', [req.params.id]);
   if (!product) return res.status(404).json({ error: 'Product not found.' });
 
   await run(
-    'UPDATE products SET name = ?, category = ?, price = ?, old_price = ?, stock = ?, description = ?, is_flash = ? WHERE id = ?',
+    'UPDATE products SET name = ?, category = ?, price = ?, old_price = ?, stock = ?, description = ?, is_flash = ?, active = ? WHERE id = ?',
     [
       name || product.name,
       category || product.category,
       Number(price) > 0 ? Number(price) : product.price,
-      oldPrice ? Number(oldPrice) : product.old_price,
+      oldPrice !== undefined && oldPrice !== null ? Number(oldPrice) || null : product.old_price,
       stock !== undefined ? parseInt(stock, 10) || 0 : product.stock,
       description !== undefined ? description : product.description,
-      isFlash ? 1 : 0,
+      isFlash !== undefined ? (isFlash ? 1 : 0) : product.is_flash,
+      // active is what the admin panel's status switch sends
+      active !== undefined ? (active ? 1 : 0) : product.active,
       product.id,
     ]
   );
